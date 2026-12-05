@@ -8,7 +8,7 @@
  */
 
 // 会话、验证码、缓存按登录手机号分开存，多个账号的小组件互不覆盖
-const SG_VER = '20261113-0115';
+const SG_VER = '20261205-1500';
 function uk(base, user) { return `${base}_${md5hex(String(user)).slice(0, 8)}`; }
 const K = { data: 'sgcc_hark_data2', err: 'sgcc_hark_err2', lock: 'sgcc_hark_lock', dev: 'sgcc_app_dev', sess: 'sgcc_app_sess', sms: 'sgcc_app_sms', loginBlock: 'sgcc_app_loginblock' };
 
@@ -118,7 +118,7 @@ function sm4Lp(b){return (b^rotl(b,13)^rotl(b,23))>>>0;}
 function sm4Key(key){const MK=[];for(let i=0;i<4;i++)MK[i]=((key[i*4]<<24)|(key[i*4+1]<<16)|(key[i*4+2]<<8)|key[i*4+3])>>>0;const K=[MK[0]^SM4_FK[0],MK[1]^SM4_FK[1],MK[2]^SM4_FK[2],MK[3]^SM4_FK[3]];const rk=[];for(let i=0;i<32;i++){const t=(K[i+1]^K[i+2]^K[i+3]^SM4_CK[i])>>>0;const r=(K[i]^sm4Lp(sm4tau(t)))>>>0;K[i+4]=r;rk[i]=r;}return rk;}
 function sm4Block(rk,inp,enc){let X=[((inp[0]<<24)|(inp[1]<<16)|(inp[2]<<8)|inp[3])>>>0,((inp[4]<<24)|(inp[5]<<16)|(inp[6]<<8)|inp[7])>>>0,((inp[8]<<24)|(inp[9]<<16)|(inp[10]<<8)|inp[11])>>>0,((inp[12]<<24)|(inp[13]<<16)|(inp[14]<<8)|inp[15])>>>0];for(let i=0;i<32;i++){const k=enc?rk[i]:rk[31-i];const t=(X[i+1]^X[i+2]^X[i+3]^k)>>>0;X[i+4]=(X[i]^sm4L(sm4tau(t)))>>>0;}const o=[X[35],X[34],X[33],X[32]];const out=new Uint8Array(16);for(let i=0;i<4;i++){out[i*4]=(o[i]>>>24)&0xff;out[i*4+1]=(o[i]>>>16)&0xff;out[i*4+2]=(o[i]>>>8)&0xff;out[i*4+3]=o[i]&0xff;}return out;}
 function sm4EncryptEcb(data,key){const rk=sm4Key(key);const pad=16-(data.length%16);const buf=new Uint8Array(data.length+pad);buf.set(data);for(let i=data.length;i<buf.length;i++)buf[i]=pad;const out=new Uint8Array(buf.length);for(let i=0;i<buf.length;i+=16)out.set(sm4Block(rk,buf.subarray(i,i+16),true),i);return out;}
-function sm4DecryptEcb(data,key){const rk=sm4Key(key);const out=new Uint8Array(data.length);for(let i=0;i<data.length;i+=16)out.set(sm4Block(rk,data.subarray(i,i+16),false),i);const pad=out[out.length-1];return out.slice(0,out.length-pad);}
+function sm4DecryptEcb(data,key){if(!data.length||data.length%16!==0)throw new SgError('net','国网响应解密失败');const rk=sm4Key(key);const out=new Uint8Array(data.length);for(let i=0;i<data.length;i+=16)out.set(sm4Block(rk,data.subarray(i,i+16),false),i);const pad=out[out.length-1];if(pad<1||pad>16||pad>out.length)throw new SgError('net','国网响应解密失败');for(let i=out.length-pad;i<out.length;i++)if(out[i]!==pad)throw new SgError('net','国网响应解密失败');return out.slice(0,out.length-pad);}
 // App: key text 32 hex chars, uses first 16 ASCII bytes as key
 function sm4KeyBytes(keyText){return u8(keyText.slice(0,16));}
 function sm4EncryptHex(plain,keyText){return toHex(sm4EncryptEcb(u8(plain),sm4KeyBytes(keyText))).toUpperCase();}
@@ -155,7 +155,6 @@ function sm2EncryptKey(keyText,serverPubHex){const msg=u8(keyText);let pub=serve
   const x2=b32(xy[0]),y2=b32(xy[1]);const t=sm3kdf(concat(x2,y2),msg.length);let ok=false;for(const b of t)if(b!==0){ok=true;break;}if(!ok)return sm2EncryptKey(keyText,serverPubHex);
   const C2=new Uint8Array(msg.length);for(let i=0;i<msg.length;i++)C2[i]=msg[i]^t[i];
   const C3=sm3(concat(x2,msg,y2));
-  const c1hex=b32(C1[0]).length?toHex(b32(C1[0]))+toHex(b32(C1[1])):'';
   return '04'+toHex(concat(b32(C1[0]),b32(C1[1]),C3,C2));
 }
 function sm2DecryptKey(wrapHex,privHex){let w=wrapHex.toLowerCase().startsWith('04')?wrapHex.slice(2):wrapHex;const C1=[BigInt('0x'+w.slice(0,64)),BigInt('0x'+w.slice(64,128))];const C3=w.slice(128,192);const C2=fromHex(w.slice(192));const d=BigInt('0x'+privHex);const xy=ptMul(d,C1);const x2=b32(xy[0]),y2=b32(xy[1]);const t=sm3kdf(concat(x2,y2),C2.length);const M=new Uint8Array(C2.length);for(let i=0;i<C2.length;i++)M[i]=C2[i]^t[i];return M;}
@@ -343,7 +342,7 @@ class SgApp {
     const data = sm4EncryptHex(JSON.stringify(payload), key);
     const skey = sm2EncryptKey(key, SERVER_PUB);
     const body = JSON.stringify({ data, sign: sm3hex(skey + data + ts), skey, timestamp: ts });
-    const req = { headers: this.headers(loginP, authed), body, timeout: 20000 };
+    const req = { headers: this.headers(loginP, authed), body, timeout: 12000 };
     if (this.policy) req.policy = this.policy;
     let text;
     try { const r = await this.ctx.http.post(SG_BASE + path, req); text = await r.text(); if (r.status >= 500) throw new Error('HTTP ' + r.status); }
@@ -521,32 +520,44 @@ async function queryAccount(app, a, prevAcc) {
     }
   }
 
-  // 3. 查询月度账单接口 (c51/f04)
+  // 3. 查询月度账单接口 (c51/f04)；上月账单已存在缓存且 7 天内查过则直接复用，减少请求防 S1009
   let bills = [], yearPq = NaN, yearAmt = NaN;
-  for (const y of [n.y, n.y - 1]) {
-    try {
-      const d = await app.authed(P_MONTH, { serviceCode: 'BCP_000026', source: 'app', target: a.pro, data: { year: y, consNo: a.src, provinceCode: a.pro, startYm: `${y}01`, endYm: `${y}12`, funcCode: 'ALIPAY_01' } });
-      const raw = Array.isArray(d.list) ? d.list : Array.isArray(d.mothEleList) ? d.mothEleList : [];
-      const list = raw.map((x) => {
-        const ele = Array.isArray(x.eleList) ? x.eleList : [];
-        let use = num(x.monthPq != null ? x.monthPq : x.monthEleNum != null ? x.monthEleNum : x.pq);
-        if (!Number.isFinite(use) && ele.length) use = ele.reduce((s, i) => s + (num(i.pq) || 0), 0);
-        let cost = num(x.monthAmt != null ? x.monthAmt : x.monthEleCost != null ? x.monthEleCost : x.amt);
-        if (!Number.isFinite(cost) && ele.length) cost = ele.reduce((s, i) => s + (num(i.amt) || 0), 0);
-        return { month: clean(x.ym || x.month).replace(/\D/g, '').slice(0, 6), monthEleNum: use, monthEleCost: cost };
-      }).filter((x) => x.month.length === 6);
-      if (y === n.y) { yearPq = num(d.yearPq); yearAmt = num(d.yearAmt); if (!Number.isFinite(yearPq) && list.length) yearPq = list.reduce((s, x) => s + (x.monthEleNum || 0), 0); if (!Number.isFinite(yearAmt) && list.length) yearAmt = list.reduce((s, x) => s + (x.monthEleCost || 0), 0); }
-      bills = list.concat(bills);
-      if (list.length && y === n.y && n.m > 1) break;
-    } catch (e) {
-      e.stage = e.stage || '月账单';
-      if (['-200', '-201', '4006', 'RK008'].includes(e.code)) throw e;
-      if (prevMonthQ && Array.isArray(prevMonthQ.mothEleList) && prevMonthQ.mothEleList.length) {
-        bills = prevMonthQ.mothEleList;
-        yearPq = num(prevMonthQ.dataInfo && prevMonthQ.dataInfo.totalEleNum);
-        yearAmt = num(prevMonthQ.dataInfo && prevMonthQ.dataInfo.totalEleCost);
+  const prevBills = prevMonthQ && Array.isArray(prevMonthQ.mothEleList) ? prevMonthQ.mothEleList : [];
+  const prevMonthFetchedAt = num(prevMonthQ && prevMonthQ.fetchedAt);
+  const prevHasLastMonth = prevBills.some((x) => clean(x && x.month).replace(/\D/g, '').slice(0, 6) === lastYmKey);
+  const monthCacheFresh = prevHasLastMonth && Number.isFinite(prevMonthFetchedAt) && Date.now() - prevMonthFetchedAt < 7 * 86400000;
+  let monthFetchedAt = prevMonthFetchedAt;
+  if (monthCacheFresh) {
+    bills = prevBills;
+    yearPq = num(prevMonthQ.dataInfo && prevMonthQ.dataInfo.totalEleNum);
+    yearAmt = num(prevMonthQ.dataInfo && prevMonthQ.dataInfo.totalEleCost);
+  } else {
+    for (const y of [n.y, n.y - 1]) {
+      try {
+        const d = await app.authed(P_MONTH, { serviceCode: 'BCP_000026', source: 'app', target: a.pro, data: { year: y, consNo: a.src, provinceCode: a.pro, startYm: `${y}01`, endYm: `${y}12`, funcCode: 'ALIPAY_01' } });
+        const raw = Array.isArray(d.list) ? d.list : Array.isArray(d.mothEleList) ? d.mothEleList : [];
+        const list = raw.map((x) => {
+          const ele = Array.isArray(x.eleList) ? x.eleList : [];
+          let use = num(x.monthPq != null ? x.monthPq : x.monthEleNum != null ? x.monthEleNum : x.pq);
+          if (!Number.isFinite(use) && ele.length) use = ele.reduce((s, i) => s + (num(i.pq) || 0), 0);
+          let cost = num(x.monthAmt != null ? x.monthAmt : x.monthEleCost != null ? x.monthEleCost : x.amt);
+          if (!Number.isFinite(cost) && ele.length) cost = ele.reduce((s, i) => s + (num(i.amt) || 0), 0);
+          return { month: clean(x.ym || x.month).replace(/\D/g, '').slice(0, 6), monthEleNum: use, monthEleCost: cost };
+        }).filter((x) => x.month.length === 6);
+        if (y === n.y) { yearPq = num(d.yearPq); yearAmt = num(d.yearAmt); if (!Number.isFinite(yearPq) && list.length) yearPq = list.reduce((s, x) => s + (x.monthEleNum || 0), 0); if (!Number.isFinite(yearAmt) && list.length) yearAmt = list.reduce((s, x) => s + (x.monthEleCost || 0), 0); }
+        bills = list.concat(bills);
+        monthFetchedAt = Date.now();
+        if (list.length && y === n.y && n.m > 1) break;
+      } catch (e) {
+        e.stage = e.stage || '月账单';
+        if (['-200', '-201', '4006', 'RK008'].includes(e.code)) throw e;
+        if (prevBills.length) {
+          bills = prevBills;
+          yearPq = num(prevMonthQ.dataInfo && prevMonthQ.dataInfo.totalEleNum);
+          yearAmt = num(prevMonthQ.dataInfo && prevMonthQ.dataInfo.totalEleCost);
+        }
+        break;
       }
-      break;
     }
   }
 
@@ -581,46 +592,57 @@ async function queryAccount(app, a, prevAcc) {
     userInfo: { consNo: a.consNo, consNo_dst: a.src, consName_dst: a.name, orgName: a.orgName, proNo: a.pro, orgNo: a.org, addrProv: clean(app.sess && app.sess.province) },
     eleBill: { sumMoney, historyOwe: owe, prepayBal: bal ? num(bal.prepayBal) : num(prevBill.prepayBal), date: bal ? clean(bal.date || bal.amtTime) : clean(prevBill.date), balTs: bal ? Date.now() : num(prevBill.balTs) },
     dayElecQuantity31: { sevenEleList: daily },
-    monthElecQuantity: { mothEleList: bills, dataInfo: { totalEleNum: yearPq, totalEleCost: yearAmt } },
+    monthElecQuantity: { mothEleList: bills, dataInfo: { totalEleNum: yearPq, totalEleCost: yearAmt }, fetchedAt: Number.isFinite(monthFetchedAt) ? monthFetchedAt : Date.now() },
     monthTotal,
     dailyStale,
     balStale,
   };
 }
 
-async function runSgcc(ctx, username, password, prevList) {
+async function runSgcc(ctx, username, password, prevList, wantAccount = '') {
   const app = new SgApp(ctx, username, password);
   const s = await app.ensure();
-  const accts = s.accounts || [];
+  const accts = (s.accounts || []).slice(0, 6);
   if (!accts.length) return [];
   const prevArr = Array.isArray(prevList) ? prevList : [];
-  // 账号下所有户号都查一遍（最多 6 个），显示哪个由 SGCC_ACCOUNT 在渲染时决定，改户号不用重新登录
-  const out = [];
+  // 优先查询 SGCC_ACCOUNT 指定的户号，但按原户号顺序写回以保持 #1/#2 索引稳定
+  const pref = clean(wantAccount) ? accts.indexOf(pickAccount(accts, wantAccount).acc) : 0;
+  const order = pref > 0 ? [pref, ...accts.map((_, i) => i).filter((i) => i !== pref)] : accts.map((_, i) => i);
+  const out = new Array(accts.length);
+  const startedAt = Date.now();
   let fresh = 0, lastErr = null;
-  for (const a of accts.slice(0, 6)) {
+  for (let step = 0; step < order.length; step++) {
+    const idx = order[step];
+    const a = accts[idx];
     const prevAcc = prevArr.find((x) => x && x.userInfo && (x.userInfo.consNo === a.consNo || x.userInfo.consNo_dst === a.src)) || null;
-    try { out.push(await queryAccount(app, a, prevAcc)); fresh++; }
+    if (step > 0 && Date.now() - startedAt > 42000) {
+      console.log(`[SGCC] 耗时接近超时预算，保留户号${a.consNo}上次缓存`);
+      if (prevAcc) out[idx] = { ...prevAcc, balStale: true, dailyStale: true };
+      continue;
+    }
+    if (step > 0) await new Promise((r) => setTimeout(r, 300));
+    try { out[idx] = await queryAccount(app, a, prevAcc); fresh++; }
     catch (e) {
       lastErr = e;
       if (['4006', 'RK008'].includes(e.code)) throw e; // 需要用户操作，直接上报
       console.log(`[SGCC] 户号${a.consNo} 本次查询失败([${e.code}] ${e.message})${prevAcc ? '，保留上次缓存' : ''}`);
       // 之前这里会直接丢掉失败的户号（日志显示“共 1 个户号”），现在保留上次缓存并标记为旧数据
-      if (prevAcc) out.push({ ...prevAcc, balStale: true, dailyStale: true });
+      if (prevAcc) out[idx] = { ...prevAcc, balStale: true, dailyStale: true };
     }
   }
   // 没有任何户号拿到新数据：本次刷新算失败（不更新缓存时间）
   if (!fresh) throw lastErr || new Error('户号数据查询失败');
-  return out;
+  return out.filter(Boolean);
 }
 
 /* ==================== 解析 ==================== */
 
 // SGCC_ACCOUNT：户号全号或后几位（脱敏户号也能按尾号匹配），也可填 #2 表示第 2 个户号；多个用逗号分隔时取第一个能匹配的
 function matchAcc(x, w) {
-  const u = x.userInfo || {};
+  const u = (x && x.userInfo) || x || {};
   const d = w.replace(/\D/g, '');
   if (!d) return false;
-  return [u.consNo, u.consNo_dst, u.consNoSrc].some((v) => {
+  return [u.consNo, u.consNo_dst, u.consNoSrc, u.src].some((v) => {
     const c = clean(v);
     if (!c) return false;
     if (c.replace(/\D/g, '').endsWith(d) || c.endsWith(w)) return true;
@@ -758,14 +780,15 @@ function parse(acc) {
   const envObj = globalThis.__sgEnv || {};
   const reg = resolveRegion(u, envObj, cn.m);
   const tierEnv = clean(envObj.SGCC_TIERS);
-  const tiers = tierEnv ? tierEnv.split(/[,，\s]+/).map(Number).filter((x) => x > 0) : reg.tiers;
+  const tiers = tierEnv ? tierEnv.split(/[,，\s]+/).map(Number).filter((x) => Number.isFinite(x) && x > 0).sort((a, b) => a - b) : reg.tiers;
   const cycle = tierEnv && tiers.length ? (tiers[0] >= 1000 ? 'annual' : reg.cycle) : reg.cycle;
   const priceTable = reg.prices;
   const monthUseVal = Number.isFinite(num(acc.monthTotal)) ? num(acc.monthTotal) : monthDays.length ? monthDays.reduce((a, b) => a + b.v, 0) : NaN;
   const yearKey = String(cn.y);
   const settled = months.filter((x) => x.key.startsWith(yearKey));
   const lastSet = settled.length ? settled[settled.length - 1].key : '';
-  let yearTotal = settled.reduce((a, b) => a + b.v, 0);
+  const settledUse = settled.reduce((a, b) => a + b.v, 0);
+  let yearTotal = settledUse;
   if (!settled.length && Number.isFinite(num(info.totalEleNum))) yearTotal = num(info.totalEleNum);
   uniq.forEach((x) => { const m6 = x.key.slice(0, 6); if (x.key.startsWith(yearKey) && m6 > lastSet && m6 < ym) yearTotal += x.v; });
   if (ym.startsWith(yearKey) && ym > lastSet && Number.isFinite(monthUseVal)) yearTotal += monthUseVal;
@@ -774,10 +797,17 @@ function parse(acc) {
   let tier = null;
   if (tiers.length >= 2 && hasUsageData) {
     const mBasis = Number.isFinite(monthUseVal) ? monthUseVal : 0;
+    let bimonthlyBasis = mBasis;
+    if (cycle === 'bimonthly' && cn.m % 2 === 0) {
+      const prevYm = `${cn.y}${String(cn.m - 1).padStart(2, '0')}`;
+      const prevM = months.find((x) => x.key === prevYm);
+      const prevDaySum = uniq.filter((x) => x.key.startsWith(prevYm)).reduce((a, b) => a + b.v, 0);
+      bimonthlyBasis = mBasis + (prevM && Number.isFinite(prevM.v) ? prevM.v : prevDaySum);
+    }
     const basis = cycle === 'monthly'
       ? mBasis
       : cycle === 'bimonthly'
-        ? mBasis + (lastMonth && Number.isFinite(lastMonth.v) ? lastMonth.v : 0)
+        ? bimonthlyBasis
         : yearTotal;
     if (Number.isFinite(basis) && (basis > 0 || cycle !== 'annual')) {
       const lv = basis <= tiers[0] ? 1 : basis <= tiers[1] ? 2 : 3;
@@ -804,6 +834,16 @@ function parse(acc) {
         : priced
           ? priced.cost / priced.v
           : (priceTable[0] || 0.4883));
+  const yearUseVal = yearTotal > 0 ? yearTotal : num(info.totalEleNum);
+  const settledCost = Number.isFinite(num(info.totalEleCost))
+    ? num(info.totalEleCost)
+    : (settled.some((x) => Number.isFinite(x.cost))
+      ? settled.reduce((a, b) => a + (Number.isFinite(b.cost) ? b.cost : 0), 0)
+      : NaN);
+  const unsettledUse = Math.max(0, yearTotal - settledUse);
+  const yearCostVal = Number.isFinite(settledCost)
+    ? settledCost + unsettledUse * unitPrice
+    : (yearTotal > 0 ? yearTotal * unitPrice : NaN);
   // 预计可用天数：余额 ÷（近 7 天日均电量 × 单价）
   let estDays = num(bill.dayNum);
   if (!Number.isFinite(estDays) && !owe && Number.isFinite(sum) && sum > 0) {
@@ -833,11 +873,11 @@ function parse(acc) {
     customPrice: hasCustomPrice,
     flatPrice,
     lastMonth,
-    yearUse: num(info.totalEleNum),
-    yearCost: num(info.totalEleCost),
+    yearUse: yearUseVal,
+    yearCost: yearCostVal,
     tier,
     daily: uniq.slice(-30),
-    months: months.filter((x) => x.key.startsWith(yearKey)),
+    months: months.slice(-24),
     dailyStale: Boolean(acc.dailyStale),
     balStale: Boolean(acc.balStale),
     balTs: num(bill.balTs),
@@ -903,13 +943,28 @@ async function getData(ctx, force) {
   let lock = 0;
   try { lock = Number(ctx.storage.get(KL) || 0); } catch (_) {}
   if (lock && Date.now() - lock < 60000) {
-    console.log('[SGCC] 已有并发请求正在执行，跳过本次重复请求');
-    return { configured: true, cache: mine, busy: true, error: mine ? '' : '正在登录网上国网…' };
+    if (force) {
+      for (let w = 0; w < 5; w++) {
+        await new Promise((r) => setTimeout(r, 1000));
+        try { lock = Number(ctx.storage.get(KL) || 0); } catch (_) { lock = 0; }
+        let latest = null;
+        try { latest = ctx.storage.getJSON(KD); } catch (_) {}
+        if (latest && latest.user === username && latest.v === 3 && latest.ts > (mine ? mine.ts : 0)) {
+          console.log('[SGCC] 等待并发请求完成后命中最新缓存');
+          return { configured: true, cache: latest };
+        }
+        if (!lock || Date.now() - lock >= 60000) break;
+      }
+    }
+    if (lock && Date.now() - lock < 60000) {
+      console.log('[SGCC] 已有并发请求正在执行，跳过本次重复请求');
+      return { configured: true, cache: mine, busy: true, error: mine ? '' : '正在登录网上国网…' };
+    }
   }
   try { ctx.storage.set(KL, String(Date.now())); } catch (_) {}
   try {
     console.log(`[SGCC] 开始向网上国网拉取最新数据(force=${Boolean(force)})...`);
-    const list = await runSgcc(ctx, username, password, mine ? mine.list : []);
+    const list = await runSgcc(ctx, username, password, mine ? mine.list : [], env.SGCC_ACCOUNT);
     const next = { v: 3, ts: Date.now(), user: username, list };
     try { ctx.storage.setJSON(KD, next); ctx.storage.setJSON(KE, {}); } catch (_) {}
     console.log(`[SGCC] 国网数据拉取成功，已更新缓存(${updText(next.ts)})，共 ${list.length} 个户号`);
@@ -964,7 +1019,6 @@ function bg() {
     endPoint: { x: 1, y: 1 },
   };
 }
-function svgUri(svg) { return 'data:image/svg+xml,' + encodeURIComponent(svg); }
 function T(value, size, color, weight = 'regular', extra = {}) {
   return { type: 'text', text: String(value), font: { size, weight }, textColor: color || C.text, maxLines: 1, minScale: 0.6, ...extra };
 }
@@ -981,40 +1035,23 @@ function fmt(v, d = 1) {
 }
 function money(v) { return Number.isFinite(v) ? v.toFixed(2) : '--'; }
 function mmdd(key) { return key && key.length >= 8 ? `${Number(key.slice(4, 6))}/${Number(key.slice(6, 8))}` : ''; }
-function hhmmOf(ts) { const d = new Date(ts); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; }
+function cnParts(ts) {
+  const d = new Date(ts + 8 * 3600000);
+  return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate(), h: d.getUTCHours(), min: d.getUTCMinutes() };
+}
+function hhmmOf(ts) { const p = cnParts(ts); return `${String(p.h).padStart(2, '0')}:${String(p.min).padStart(2, '0')}`; }
 function updText(ts) {
   if (!ts) return '';
-  const d = new Date(ts), n = new Date();
-  return d.toDateString() === n.toDateString() ? hhmmOf(ts) : `${d.getMonth() + 1}/${d.getDate()} ${hhmmOf(ts)}`;
+  const d = cnParts(ts), n = cnParts(Date.now());
+  return d.y === n.y && d.m === n.m && d.d === n.d ? hhmmOf(ts) : `${d.m}/${d.d} ${hhmmOf(ts)}`;
 }
 
 function balColor(p) {
   if (p.owe) return C.fail;
   if (Number.isFinite(p.days) && p.days <= 7) return C.warn;
-  if (Number.isFinite(p.balance) && p.balance < 20) return C.warn;
+  const limit = lowLimitOf(globalThis.__sgEnv || {});
+  if (limit > 0 && Number.isFinite(p.balance) && p.balance < limit) return C.warn;
   return C.ok;
-}
-
-function barsSvg(vals, w, h, opts = {}) {
-  const n = vals.length;
-  if (!n) return svgUri(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 ${w} ${h}'></svg>`);
-  const max = Math.max(...vals, 0.1);
-  const avg = vals.reduce((a, b) => a + b, 0) / n;
-  const gap = n > 20 ? 2 : 3;
-  const bw = Math.max(2, (w - gap * (n - 1)) / n);
-  let s = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 ${w} ${h}'><defs><linearGradient id='g' x1='0' y1='0' x2='0' y2='1'><stop offset='0' stop-color='${opts.top || '#64D2FF'}'/><stop offset='1' stop-color='${opts.bottom || '#00A3A0'}'/></linearGradient></defs>`;
-  vals.forEach((v, i) => {
-    const bh = Math.max(2, (v / max) * (h - 2));
-    const x = i * (bw + gap);
-    const hot = v === max && v > 0;
-    const latest = i === n - 1;
-    const fill = latest ? (opts.latest || '#30D158') : hot ? (opts.hot || '#FF9F0A') : 'url(#g)';
-    const op = latest || hot ? 1 : 0.55 + 0.4 * (i / Math.max(1, n - 1));
-    s += `<rect x='${x.toFixed(1)}' y='${(h - bh).toFixed(1)}' width='${bw.toFixed(1)}' height='${bh.toFixed(1)}' rx='${Math.min(3, bw / 2).toFixed(1)}' fill='${fill}' fill-opacity='${op.toFixed(2)}'/>`;
-  });
-  const ay = h - (avg / max) * (h - 2);
-  s += `<line x1='0' y1='${ay.toFixed(1)}' x2='${w}' y2='${ay.toFixed(1)}' stroke='#8E8E93' stroke-opacity='0.55' stroke-width='1' stroke-dasharray='3 3'/></svg>`;
-  return svgUri(s);
 }
 
 // 用 stack 拼柱状图：每天一列 flex:1，自动铺满任何宽度，日期标签和柱子天然对齐
@@ -1052,28 +1089,10 @@ function flexBars(vals, H, opts = {}) {
   return row(cols, { gap, alignItems: 'end' });
 }
 
-// 柱子下方逐根标注，宽度和 barsSvg 的柱位一致
-const CW = 318; // 图表宽度，贴合中/大号卡片内宽
-function axisRow(labels, w, opts = {}) {
-  const n = labels.length;
-  if (!n) return row([], { height: 9 });
-  const gap = n > 20 ? 2 : 3;
-  const bw = Math.max(2, (w - gap * (n - 1)) / n);
-  const vals = opts.vals || [];
-  const max = vals.length ? Math.max(...vals) : NaN;
-  return row(labels.map((t, i) => {
-    let color = (opts.weekend && opts.weekend[i]) ? '#64D2FF99' : C.faint;
-    let weight = 'regular';
-    if (vals[i] === max && max > 0) { color = '#FF9F0A'; weight = 'semibold'; }
-    if (opts.strong && opts.strong[i]) { color = C.dim; weight = 'semibold'; }
-    if (i === n - 1) { color = opts.latest || '#30D158'; weight = 'bold'; }
-    return { type: 'stack', width: Number(bw.toFixed(2)), alignItems: 'center', children: [T(t, opts.size || 7, color, weight, { minScale: 0.4 })] };
-  }), { gap, height: opts.size ? opts.size + 3 : 10, width: w });
-}
 function dayLabels(list) {
   return {
     labels: list.map((x) => String(Number(x.key.slice(6, 8)))),
-    weekend: list.map((x) => { const d = new Date(Number(x.key.slice(0, 4)), Number(x.key.slice(4, 6)) - 1, Number(x.key.slice(6, 8))).getDay(); return d === 0 || d === 6; }),
+    weekend: list.map((x) => { const d = new Date(Date.UTC(Number(x.key.slice(0, 4)), Number(x.key.slice(4, 6)) - 1, Number(x.key.slice(6, 8)))).getUTCDay(); return d === 0 || d === 6; }),
     strong: list.map((x) => x.key.slice(6, 8) === '01'),
   };
 }
@@ -1115,7 +1134,7 @@ function header(p, ts, compact) {
 function tierText(p, short) {
   const t = p.tier;
   if (!t) return '';
-  const cyWord = t.cycle === 'monthly' ? '本月' : t.cycle === 'bimonthly' ? '近两月' : '年累计';
+  const cyWord = t.cycle === 'monthly' ? '本月' : t.cycle === 'bimonthly' ? '本双月' : '年累计';
   if (t.lv >= 3) return short ? '三阶' : `三阶 · ${cyWord} ${fmt(t.total, 0)} 度`;
   return short ? TIER_CN[t.lv] : `${TIER_CN[t.lv]} · 距${TIER_CN[t.lv + 1]} ${fmt(Math.max(0, t.left), 0)} 度`;
 }
@@ -1206,11 +1225,35 @@ function buildMedium(p, r) {
 function monthBars(p) {
   const cn = cnNow();
   const y = cn.y;
+  const ym = `${y}${String(cn.m).padStart(2, '0')}`;
   const map = {};
-  p.months.forEach((m) => { map[m.key] = m.v; });
-  const vals = [];
-  for (let i = 1; i <= 12; i += 1) vals.push(map[`${y}${String(i).padStart(2, '0')}`] || 0);
-  return vals.slice(0, Math.max(cn.m - 1, 1));
+  (p.months || []).forEach((m) => { map[m.key] = m.v; });
+  const curEnd = map[ym] > 0 ? cn.m : cn.m - 1;
+  const curVals = [];
+  for (let i = 1; i <= curEnd; i += 1) curVals.push(map[`${y}${String(i).padStart(2, '0')}`] || 0);
+  if (cn.m >= 4 && curVals.some((v) => v > 0)) {
+    return { title: `${y} 年月度用电`, vals: curVals, labels: curVals.map((_, i) => `${i + 1}月`), strong: [] };
+  }
+  const settled = (p.months || []).filter((m) => m.key && m.key.length === 6);
+  if (!settled.length) return { title: `${y} 年月度用电`, vals: [], labels: [], strong: [] };
+  const firstKey = settled[0].key;
+  const lastKey = settled[settled.length - 1].key;
+  let cy = Number(lastKey.slice(0, 4)), cm = Number(lastKey.slice(4, 6));
+  const keys = [];
+  for (let i = 0; i < 12; i++) {
+    const k = `${cy}${String(cm).padStart(2, '0')}`;
+    if (k < firstKey) break;
+    keys.unshift(k);
+    cm -= 1;
+    if (cm < 1) { cm = 12; cy -= 1; }
+  }
+  const sameYear = keys.every((k) => k.slice(0, 4) === keys[0].slice(0, 4));
+  return {
+    title: sameYear ? `${keys[0].slice(0, 4)} 年月度用电` : `近 ${keys.length} 个月用电`,
+    vals: keys.map((k) => map[k] || 0),
+    labels: keys.map((k) => `${Number(k.slice(4, 6))}月`),
+    strong: sameYear ? [] : keys.map((k) => k.slice(4, 6) === '01'),
+  };
 }
 
 function buildLarge(p, r) {
@@ -1218,7 +1261,7 @@ function buildLarge(p, r) {
   const vals = list.map((x) => x.v);
   const avg = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : NaN;
   const peak = vals.length ? Math.max(...vals) : NaN;
-  const mv = monthBars(p);
+  const mb = monthBars(p);
   const lm = p.lastMonth;
   const e = errLine(r, p);
   return {
@@ -1243,9 +1286,9 @@ function buildLarge(p, r) {
         (() => { const d = dayLabels(list); return { ...flexBars(vals, 34, { labels: d.labels, weekend: d.weekend, strong: d.strong, size: 6 }), padding: [3, 0, 0, 0] }; })(),
       ], { gap: 0, padding: [8, 10], borderRadius: 14, flex: 1 }),
       glass([
-        row([icon('calendar.badge.clock', '#BF5AF2', 10), T(`${cnNow().y} 年月度用电`, 10, C.text, 'semibold'), spacer(),
-          T(mv.length ? `共 ${mv.length} 个月` : '暂无', 9, C.dim)], { gap: 4 }),
-        flexBars(mv, 28, { top: '#BF5AF2', bottom: '#5E5CE6', latest: '#DA8FFF', labels: mv.map((_, i) => `${i + 1}月`), size: 8 }),
+        row([icon('calendar.badge.clock', '#BF5AF2', 10), T(mb.title, 10, C.text, 'semibold'), spacer(),
+          T(mb.vals.length ? `共 ${mb.vals.length} 个月` : '暂无', 9, C.dim)], { gap: 4 }),
+        flexBars(mb.vals, 28, { top: '#BF5AF2', bottom: '#5E5CE6', latest: '#DA8FFF', labels: mb.labels, strong: mb.strong, size: 8 }),
       ], { gap: 4, padding: [8, 10], borderRadius: 14 }),
       e || row([icon('building.2', C.faint, 9), T(p.org || '国家电网', 8, C.faint), spacer(), T(p.billDate ? `余额截至 ${p.billDate}` : '', 8, C.faint)], { gap: 3 }),
     ],
@@ -1263,7 +1306,7 @@ function buildLock(p, r, family) {
       type: 'widget', padding: 4,
       children: [spacer(),
         { type: 'image', src: 'sf-symbol:bolt.fill', width: 12, height: 12 },
-        { type: 'text', text: money(p.balance), font: { size: 12, weight: 'bold' }, textAlign: 'center', maxLines: 1, minScale: 0.5 },
+        { type: 'text', text: p.owe ? `欠${money(p.balance)}` : money(p.balance), font: { size: 12, weight: 'bold' }, textAlign: 'center', maxLines: 1, minScale: 0.5 },
         { type: 'text', text: `${fmt(p.yesterday)}度`, font: { size: 9 }, textAlign: 'center', opacity: 0.7, maxLines: 1, minScale: 0.5 },
         spacer()],
     };
@@ -1315,7 +1358,7 @@ function readLog(ctx, key) {
 }
 
 function writeLog(ctx, key, obj) {
-  try { ctx.storage.setJSON(key, obj); } catch (_) {}
+  try { ctx.storage.setJSON(key, obj); return; } catch (_) {}
   try { ctx.storage.set(key, JSON.stringify(obj)); } catch (_) {}
 }
 
@@ -1394,18 +1437,11 @@ export default async function (ctx) {
 
   // 1. 每日定时电费通知任务（支持精确到时:分，如 08:00、08:30）
   if (clean(env.SGCC_NOTIFY_TASK) === 'true') {
-    const now = cnNow();
-    const nowHHMM = `${String(now.h).padStart(2, '0')}:${String(now.min).padStart(2, '0')}`;
-    if (clean(env.SGCC_NOTIFY_ENABLED || 'true') === 'false') {
-      console.log(`[SGCC每日通知] 当前 ${nowHHMM} | 每日电费通知开关已关闭`);
-      return;
-    }
-    const todayKey = `${now.y}${String(now.m).padStart(2, '0')}${String(now.d).padStart(2, '0')}`;
+    if (clean(env.SGCC_NOTIFY_ENABLED || 'true') === 'false') return;
     const username = clean(env.SGCC_USERNAME);
-    if (!username || !clean(env.SGCC_PASSWORD)) {
-      console.log(`[SGCC每日通知] 当前 ${nowHHMM} | 未填写网上国网账号或密码`);
-      return;
-    }
+    if (!username || !clean(env.SGCC_PASSWORD)) return;
+    const todayKey = cnYmdKey(0);
+    const yesterdayKey = cnYmdKey(-1);
     const notifyStoreKey = uk('sgcc_hark_notify_log', username);
     const notifiedMap = readLog(ctx, notifyStoreKey);
 
@@ -1420,28 +1456,31 @@ export default async function (ctx) {
       const k = `${todayKey}_manual_test`;
       if (!notifiedMap[k]) slotKey = k;
     } else {
-      // 按 SGCC_NOTIFY_TIME（HH:MM）匹配；iOS 后台任务常会延迟几分钟，允许设定时间后 30 分钟内补发，
-      // 每个时段当天只发一次（下方会先写入已发标记），不会重复弹窗
+      // 按 SGCC_NOTIFY_TIME（HH:MM）匹配；iOS 后台任务常会延迟几分钟，允许设定时间后 30 分钟内补发（含跨午夜，如 23:50→00:05），
+      // 每个时段当天只发一次（下方会先写入已发标记），不会重复弹窗；未命中时段静默退出，避免每分钟刷屏日志
+      const now = cnNow();
       const times = parseNotifyTimes(rawTime);
       const nowMins = now.h * 60 + now.min;
       for (const t of times) {
-        const k = `${todayKey}_${t.key}`;
         const target = t.h * 60 + t.m;
-        if (nowMins >= target && nowMins <= target + 30 && !notifiedMap[k]) {
-          slotKey = k;
+        const todaySlot = `${todayKey}_${t.key}`;
+        const prevSlot = `${yesterdayKey}_${t.key}`;
+        if (nowMins >= target && nowMins <= target + 30 && !notifiedMap[todaySlot]) {
+          slotKey = todaySlot;
+          break;
+        }
+        if (nowMins < 30 && target >= 1410 && (nowMins + 1440 - target) <= 30 && !notifiedMap[prevSlot]) {
+          slotKey = prevSlot;
           break;
         }
       }
     }
-    if (!slotKey || notifiedMap[slotKey]) {
-      console.log(`[SGCC每日通知] 当前 ${nowHHMM} | 设定时间="${rawTime || '08:00'}" | 未到设定时间或今日该时段已推送`);
-      return;
-    }
+    if (!slotKey || notifiedMap[slotKey]) return;
 
     console.log(`[SGCC每日通知] 命中设定时间(${slotKey})，开始强制刷新最新电费并推送...`);
-    // 先写入当日已触发标记，防止并发或重复触发
+    // 先写入已触发标记，防止并发或重复触发
     const nextMap = { _lastRawTime: rawTime };
-    Object.keys(notifiedMap).forEach((k) => { if (k.startsWith(todayKey)) nextMap[k] = notifiedMap[k]; });
+    Object.keys(notifiedMap).forEach((k) => { if (k.startsWith(todayKey) || k.startsWith(yesterdayKey)) nextMap[k] = notifiedMap[k]; });
     nextMap[slotKey] = Date.now();
     writeLog(ctx, notifyStoreKey, nextMap);
 
