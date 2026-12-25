@@ -8,7 +8,7 @@
  */
 
 // 会话、验证码、缓存按登录手机号分开存，多个账号的小组件互不覆盖
-const SG_VER = '20261205-1500';
+const SG_VER = '20261225-1535';
 function uk(base, user) { return `${base}_${md5hex(String(user)).slice(0, 8)}`; }
 const K = { data: 'sgcc_hark_data2', err: 'sgcc_hark_err2', lock: 'sgcc_hark_lock', dev: 'sgcc_app_dev', sess: 'sgcc_app_sess', sms: 'sgcc_app_sms', loginBlock: 'sgcc_app_loginblock' };
 
@@ -262,12 +262,17 @@ const SG_BASE = 'https://csc-service.sgcc.com.cn:28630/';
 const SERVER_PUB = '0409C10D38CF7B4E28097EAAA519E3157C9B4E72194CD13BD11932CE40ED5624AFEFF27F78893E4C4FC2029DA147AB6CEAE0CDC8E3A547EFCDC5AB91757FE1CA60';
 const CLIENT_PRIV = '50C4AF48DF75808050729977AA6BC127DC21A404755C660B94222F9D50FA4A75';
 const P_LOGIN = 'emss-uia-center-front/member/c2/f01';
+const P_SMS_LOGIN = 'emss-uia-center-front/member/c2/f02';
 const P_SMS = 'emss-uia-center-front/member/c1/f01';
 const P_DAILY = 'emss-bia-bill-front/member/c11/f01';
 const P_MONTH = 'emss-bia-bill-front/member/c51/f04';
 const P_BAL = 'emss-bia-balance-front/member/c16/f01';
 const CHECK_KEY = 'LNPO+ISJ+QeqNemFK+3OMUdexSn2i6pB';
+const RISK_CODES = ['RK007', 'RK008'];
+const FATAL_AUTH_CODES = ['-200', '-201', '4006', 'RK007', 'RK008', 'SMS_SENT', 'SMS_WAIT', 'AUTH_NEED_SMS'];
 
+function isRiskCode(code) { return RISK_CODES.includes(String(code || '')); }
+function isSmsTrigger(raw) { return /^(?:send|sms|发送|短信|重发)\d*$/i.test(clean(raw)); }
 function isBusy(e) { return !!e && (/S1009|101009/.test(String(e.code || '')) || /S1009|系统(正|繁)忙/.test(String(e.message || ''))); }
 class SgError extends Error { constructor(code, msg) { super(msg ? `${msg}` : code); this.code = String(code || ''); } }
 
@@ -300,6 +305,12 @@ function loginParams(account, password, code, codeKey) {
     uscInfo: uscInfo(),
     checkCode: checkCode(account),
     avalonValidCode: '',
+  };
+}
+function smsLoginParams(account, code, codeKey) {
+  return {
+    quInfo: { account, businessType: 'login', code, optSys: 'Android', pushId: '000000,000000', codeKey },
+    uscInfo: uscInfo(),
   };
 }
 
@@ -362,10 +373,7 @@ class SgApp {
     if (!srv && top && top !== '1') throw new SgError(top, msg);
     return d;
   }
-  async login(code, codeKey) {
-    const p = loginParams(this.user, this.pass, code, codeKey);
-    const resp = await this.post(P_LOGIN, p, { loginP: p });
-    const d = SgApp.check(resp);
+  saveSession(d, label) {
     const biz = d.bizrt || {};
     if (!biz.token) throw new SgError('auth', '登录没有返回凭证');
     let ui = biz.userInfo; if (Array.isArray(ui)) ui = ui.find((x) => x && typeof x === 'object') || {}; ui = ui || {};
@@ -373,11 +381,21 @@ class SgApp {
     this.sess = { user: this.user, token: String(biz.token), userId: String(ui.userId || biz.userId || '0'), province: clean(ui.addressProvince), exp: Date.now() + Math.max(300, life) * 1000, accounts: (Array.isArray(ui.powerUserList) ? ui.powerUserList : []).map(acctOf).filter(Boolean) };
     this.st(this.sk(K.sess), this.sess);
     this.st(this.sk(K.loginBlock), {});
-    console.log('[SGCC] 重新登录成功');
+    console.log(`[SGCC] ${label}`);
     return this.sess;
   }
-  async sendDeviceSms() {
-    const resp = await this.post(P_SMS, { uscInfo: { tenant: 'state_grid', member: '2202', devciceId: '000000', devciceName: 'sdk_gphone64_arm64', devciceIp: '127.0.0.1' }, quInfo: { voiceCodeFlag: false, account: this.user, sendType: 0, businessType: 'logindevice' } });
+  async login(code, codeKey) {
+    const p = loginParams(this.user, this.pass, code, codeKey);
+    const resp = await this.post(P_LOGIN, p, { loginP: p });
+    return this.saveSession(SgApp.check(resp), '重新登录成功');
+  }
+  async smsLogin(code, codeKey) {
+    const p = smsLoginParams(this.user, code, codeKey);
+    const resp = await this.post(P_SMS_LOGIN, p, { loginP: p });
+    return this.saveSession(SgApp.check(resp), '短信验证码登录成功');
+  }
+  async sendSms(businessType = 'logindevice') {
+    const resp = await this.post(P_SMS, { uscInfo: { tenant: 'state_grid', member: '2202', devciceId: '000000', devciceName: 'sdk_gphone64_arm64', devciceIp: '127.0.0.1' }, quInfo: { voiceCodeFlag: false, account: this.user, sendType: 0, businessType } });
     const d = SgApp.check(resp);
     const ck = d.bizrt && d.bizrt.codeKey;
     if (!ck) throw new SgError('sms', '验证码发送失败');
@@ -394,19 +412,56 @@ class SgApp {
     if (this.loginErr) throw this.loginErr;
     let s = this.st(this.sk(K.sess));
     if (!s || !s.token) { const o = this.st(K.sess); if (o && o.user === this.user) s = o; }
-    if (s && s.user === this.user && s.token && s.exp > Date.now() + 300000) { this.sess = s; return s; }
     const env = this.ctx.env || {};
-    const sms = clean(env.SGCC_SMS).replace(/\D/g, '');
+    const rawSms = clean(env.SGCC_SMS);
+    const sms = rawSms.replace(/\D/g, '');
     const pend = this.st(this.sk(K.sms));
     const pendOk = pend && pend.user === this.user && Date.now() - pend.ts < 15 * 60000;
+    const masked = `${this.user.slice(0, 3)}****${this.user.slice(-4)}`;
+
+    // 1. 用户主动触发强制短信登录（在 SGCC_SMS 填入「发送」/「send」/「sms」/「重发」等，每个触发词仅发一次防刷短信）
+    if (isSmsTrigger(rawSms)) {
+      if (!pend || pend.user !== this.user || pend.trigger !== rawSms) {
+        this.dropSession();
+        this.st(this.sk(K.loginBlock), {});
+        const codeKey = await this.sendSms('login');
+        this.st(this.sk(K.sms), { user: this.user, codeKey, mode: 'login', ts: Date.now(), trigger: rawSms, used: '' });
+        this.loginErr = new SgError('SMS_SENT', `短信登录验证码已发到 ${masked}，请把收到的 6 位验证码填到「短信验证码」(SGCC_SMS) 保存并刷新`);
+        throw this.loginErr;
+      }
+      if (s && s.user === this.user && s.token && s.exp > Date.now() + 300000) { this.sess = s; return s; }
+      this.loginErr = new SgError('SMS_WAIT', pendOk
+        ? '短信登录验证码已发送，请把 6 位验证码替换填入「短信验证码」(SGCC_SMS) 保存并刷新（如需重发请改为「发送2」）'
+        : '上次短信验证码已过期（超过 15 分钟），如需重发请将「短信验证码」(SGCC_SMS) 改为「发送2」保存并刷新');
+      throw this.loginErr;
+    }
+
+    // 2. 用户提交了新的 6 位短信验证码：优先完成登录（支持官方短信登录 c2/f02 与新设备验证 c2/f01）
     if (pendOk && sms.length === 6 && sms !== pend.used) {
       this.st(this.sk(K.sms), { ...pend, used: sms });
-      return this.login(sms, pend.codeKey);
+      this.st(this.sk(K.loginBlock), {});
+      try {
+        return pend.mode === 'login' ? await this.smsLogin(sms, pend.codeKey) : await this.login(sms, pend.codeKey);
+      } catch (e) {
+        this.loginErr = e;
+        throw e;
+      }
     }
-    // 跨运行的登录退避：国网拒绝登录（如 S1009 限流）后，按 15/30/60/120/240 分钟递增等待，避免反复登录让限流更久
+
+    // 3. 复用有效会话
+    if (s && s.user === this.user && s.token && s.exp > Date.now() + 300000) { this.sess = s; return s; }
+
+    if (!this.pass) {
+      this.loginErr = new SgError('AUTH_NEED_SMS', '未填写密码，请将「短信验证码」(SGCC_SMS) 填为「发送」后刷新走短信登录');
+      throw this.loginErr;
+    }
+
+    // 4. 跨运行的登录退避：国网拒绝登录（如 S1009 / RK007 / RK008）后递增等待，避免反复登录让限流/风控更久
     const blk = this.st(this.sk(K.loginBlock));
     if (blk && blk.until > Date.now()) {
-      this.loginErr = new SgError('LOGIN_BACKOFF', `登录已失效，重新登录被国网拒绝（${blk.code || '繁忙'}），${updText(blk.until)} 后自动重试`);
+      this.loginErr = isRiskCode(blk.code)
+        ? new SgError('LOGIN_BACKOFF', `密码登录触发国网安全校验（${blk.code}）：可将「短信验证码」(SGCC_SMS) 改为「发送」走短信登录，或 ${updText(blk.until)} 后重试`)
+        : new SgError('LOGIN_BACKOFF', `登录已失效，重新登录被国网拒绝（${blk.code || '繁忙'}），${updText(blk.until)} 后自动重试`);
       console.log(`[SGCC] 登录退避中，${updText(blk.until)} 前不再尝试登录（已连续失败 ${blk.n} 次）`);
       throw this.loginErr;
     }
@@ -414,7 +469,8 @@ class SgApp {
     catch (e) {
       if (e.code !== '4006') {
         const n = (blk && blk.n ? blk.n : 0) + 1;
-        const waitMin = Math.min(240, 15 * 2 ** (n - 1));
+        const baseMin = isRiskCode(e.code) ? 60 : 15;
+        const waitMin = Math.min(240, baseMin * 2 ** (n - 1));
         this.st(this.sk(K.loginBlock), { n, until: Date.now() + waitMin * 60000, code: String(e.code || ''), msg: String(e.message || '') });
         console.log(`[SGCC] 重新登录失败([${e.code}] ${e.message})，${waitMin} 分钟内不再尝试登录`);
         const busy = isBusy(e);
@@ -424,10 +480,10 @@ class SgApp {
         throw this.loginErr;
       }
       if (!pendOk || Date.now() - pend.ts > 5 * 60000) {
-        const codeKey = await this.sendDeviceSms();
-        this.st(this.sk(K.sms), { user: this.user, codeKey, ts: Date.now(), used: sms });
+        const codeKey = await this.sendSms('logindevice');
+        this.st(this.sk(K.sms), { user: this.user, codeKey, mode: 'logindevice', ts: Date.now(), trigger: '', used: sms });
       }
-      throw new SgError('4006', `国网要验证新设备：验证码已发到 ${this.user.slice(0, 3)}****${this.user.slice(-4)}，填到「短信验证码」（SGCC_SMS）里保存，再刷新小组件`);
+      throw new SgError('4006', `国网要验证新设备：验证码已发到 ${masked}，填到「短信验证码」（SGCC_SMS）里保存，再刷新小组件`);
     }
   }
   async authed(path, payload) {
@@ -477,7 +533,7 @@ async function queryAccount(app, a, prevAcc) {
     bal = (Array.isArray(d.list) ? d.list : []).find((x) => x && typeof x === 'object') || null;
   } catch (e) {
     e.stage = e.stage || '余额';
-    if (['-200', '-201', '4006', 'RK008'].includes(e.code)) throw e;
+    if (FATAL_AUTH_CODES.includes(e.code)) throw e;
     balStale = true;
     console.log(`[SGCC] 户号${a.consNo} 余额接口失败([${e.code}] ${e.message})，余额将标记为缓存数据`);
   }
@@ -505,7 +561,7 @@ async function queryAccount(app, a, prevAcc) {
       if (off === 0) monthTotal = num(d.totalPq);
     } catch (e) {
       e.stage = e.stage || '日用电';
-      if (['-200', '-201', '4006', 'RK008'].includes(e.code)) throw e;
+      if (FATAL_AUTH_CODES.includes(e.code)) throw e;
       if (off === 0) {
         // 余额和日用电都没拿到新数据：本次刷新算失败，不更新缓存时间，界面会如实显示“更新失败，显示缓存”
         if (!bal) throw e;
@@ -550,7 +606,7 @@ async function queryAccount(app, a, prevAcc) {
         if (list.length && y === n.y && n.m > 1) break;
       } catch (e) {
         e.stage = e.stage || '月账单';
-        if (['-200', '-201', '4006', 'RK008'].includes(e.code)) throw e;
+        if (FATAL_AUTH_CODES.includes(e.code)) throw e;
         if (prevBills.length) {
           bills = prevBills;
           yearPq = num(prevMonthQ.dataInfo && prevMonthQ.dataInfo.totalEleNum);
@@ -624,7 +680,7 @@ async function runSgcc(ctx, username, password, prevList, wantAccount = '') {
     try { out[idx] = await queryAccount(app, a, prevAcc); fresh++; }
     catch (e) {
       lastErr = e;
-      if (['4006', 'RK008'].includes(e.code)) throw e; // 需要用户操作，直接上报
+      if (['4006', 'RK007', 'RK008', 'SMS_SENT', 'SMS_WAIT', 'AUTH_NEED_SMS'].includes(e.code)) throw e; // 需要用户操作，直接上报
       console.log(`[SGCC] 户号${a.consNo} 本次查询失败([${e.code}] ${e.message})${prevAcc ? '，保留上次缓存' : ''}`);
       // 之前这里会直接丢掉失败的户号（日志显示“共 1 个户号”），现在保留上次缓存并标记为旧数据
       if (prevAcc) out[idx] = { ...prevAcc, balStale: true, dailyStale: true };
@@ -888,19 +944,20 @@ function parse(acc) {
 function friendly(e) {
   const code = (e && e.code) || '';
   const msg = clean((e && e.message) || e).replace(/^Error:\s*/, '');
-  if (code === 'LOGIN_BACKOFF' || code === 'LOGIN_BUSY') return msg;
-  if (code === 'RK008') return '国网要求安全验证（RK008）：先在官方网上国网 App 登录一次，过几小时再刷新';
+  if (['LOGIN_BACKOFF', 'LOGIN_BUSY', 'SMS_SENT', 'SMS_WAIT', 'AUTH_NEED_SMS'].includes(code)) return msg;
+  if (isRiskCode(code)) return `国网触发安全校验（${code}）：可将「短信验证码」(SGCC_SMS) 改为「发送」后刷新走短信登录，或先在官方 App 登录`;
   if (code === '0100' || /密码错误/.test(msg)) return '账号或密码错误（连错 5 次会锁 30 分钟），请检查模块里的账号密码';
   if (isBusy(e)) return `国网服务器繁忙（S1009${e && e.stage ? '，卡在' + e.stage : ''}），稍后会自动重试`;
   return msg || '查询失败';
 }
 
 async function getData(ctx, force) {
-  const env = globalThis.__sgEnv || ctx.env || {};
+  const env = (ctx && ctx.env) || globalThis.__sgEnv || {};
   const username = clean(env.SGCC_USERNAME);
   const password = clean(env.SGCC_PASSWORD);
+  const rawSms = clean(env.SGCC_SMS);
   let cache = null;
-  if (!username || !password) {
+  if (!username || (!password && !rawSms)) {
     console.log('[SGCC] 未检测到账号或密码配置');
     return { configured: false, cache: null };
   }
@@ -910,7 +967,16 @@ async function getData(ctx, force) {
   const mine = cache && cache.user === username && cache.v === 3 ? cache : null;
   let err = null;
   try { err = ctx.storage.getJSON(KE); } catch (_) {}
-  const sig = md5hex(username + '|' + password + '|' + clean(env.SGCC_SMS));
+  const sig = md5hex(username + '|' + password + '|' + rawSms);
+
+  // 检测用户是否在 SGCC_SMS 发起了新的短信发送触发词，或填入了新的 6 位短信验证码：若是则跳过缓存与退避立即执行
+  let pend = null;
+  try { pend = ctx.storage.getJSON(uk(K.sms, username)); } catch (_) {}
+  const pendOk = pend && pend.user === username && Date.now() - pend.ts < 15 * 60000;
+  const smsDigits = rawSms.replace(/\D/g, '');
+  const hasPendingSmsAction = (isSmsTrigger(rawSms) && (!pend || pend.user !== username || pend.trigger !== rawSms))
+    || (pendOk && smsDigits.length === 6 && smsDigits !== pend.used);
+  if (hasPendingSmsAction) force = true;
 
   // 国网每天早间（约 06:00~08:30）跑批结算前一日电费：
   // 若缓存是今天北京时间 08:30 之前拉取的（如早上 06:19），且当前已满 08:30，则自动视为结算前旧缓存，触发一次刷新；
@@ -932,7 +998,7 @@ async function getData(ctx, force) {
   }
 
   // 失败退避：密码错误/设备验证类错误退避 30 分钟（避免锁号）；网络波动等临时错误在同版本非强制刷新时退避 2 分钟
-  if (err && err.sig === sig && err.msg) {
+  if (!hasPendingSmsAction && err && err.sig === sig && err.msg) {
     const isAuthLockErr = ['0100', '4006'].includes(String(err.code || '')) || /密码错误|验证新设备/.test(err.msg);
     const backoffMs = isAuthLockErr ? 30 * 60000 : (force || err.ver !== SG_VER ? 0 : 2 * 60000);
     if (backoffMs > 0 && Date.now() - err.ts < backoffMs) {
@@ -1439,7 +1505,7 @@ export default async function (ctx) {
   if (clean(env.SGCC_NOTIFY_TASK) === 'true') {
     if (clean(env.SGCC_NOTIFY_ENABLED || 'true') === 'false') return;
     const username = clean(env.SGCC_USERNAME);
-    if (!username || !clean(env.SGCC_PASSWORD)) return;
+    if (!username || (!clean(env.SGCC_PASSWORD) && !clean(env.SGCC_SMS))) return;
     const todayKey = cnYmdKey(0);
     const yesterdayKey = cnYmdKey(-1);
     const notifyStoreKey = uk('sgcc_hark_notify_log', username);
@@ -1509,7 +1575,7 @@ export default async function (ctx) {
   if (clean(env.SGCC_SCHEDULE) === 'true') {
     console.log('[SGCC定时更新] 开始执行后台定时刷新任务...');
     const r = await getData(ctx, true);
-    if (r.error && /验证|密码|账号/.test(r.error)) {
+    if (r.error && /验证|密码|账号|短信登录|RK007|RK008/.test(r.error)) {
       try { ctx.notify({ title: '网上国网', body: r.error.slice(0, 120) }); } catch (_) {}
       return;
     }

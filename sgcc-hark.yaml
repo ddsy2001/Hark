@@ -19,7 +19,7 @@ env_schema:
     default_value: ''
   SGCC_SMS:
     name: 短信验证码
-    description: 首次登录国网可能要求验证新设备，小组件提示后把收到的 6 位验证码填这里保存，再刷新小组件
+    description: 首次登录新设备验证或密码登录遇 RK007/RK008 风控时使用：先填「发送」保存并刷新触发登录短信，收到后替换为 6 位验证码保存并刷新（需重发可改填「发送2」）
     default_value: ''
   SGCC_ACCOUNT:
     name: 户号（可选）
@@ -112,13 +112,13 @@ env_schema:
 scriptings:
 - generic:
     name: sgcc-hark
-    script_url: https://raw.githubusercontent.com/ddsy2001/Hark/main/sgcc-hark.js?v=20261205-1500
+    script_url: https://raw.githubusercontent.com/ddsy2001/Hark/main/sgcc-hark.js?v=20261225-1535
     update_interval: 86400
     timeout: 60
 - schedule:
     name: 网上国网定时更新
     cron: '17 */6 * * *'
-    script_url: https://raw.githubusercontent.com/ddsy2001/Hark/main/sgcc-hark.js?v=20261205-1500
+    script_url: https://raw.githubusercontent.com/ddsy2001/Hark/main/sgcc-hark.js?v=20261225-1535
     update_interval: 86400
     timeout: 60
     env:
@@ -126,7 +126,7 @@ scriptings:
 - schedule:
     name: 网上国网每日电费通知
     cron: '{{{NOTIFY_CRON}}}'
-    script_url: https://raw.githubusercontent.com/ddsy2001/Hark/main/sgcc-hark.js?v=20261205-1500
+    script_url: https://raw.githubusercontent.com/ddsy2001/Hark/main/sgcc-hark.js?v=20261225-1535
     update_interval: 86400
     timeout: 60
     env:
